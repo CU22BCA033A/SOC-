@@ -37,6 +37,13 @@ def _get_client() -> openai.OpenAI:
         _client = openai.OpenAI(
             base_url=settings.nvidia_base_url,
             api_key=settings.nvidia_api_key or "unset",
+            # Fail fast: the SDK default timeout is minutes long, which makes a
+            # flaky free-tier endpoint look like a hang instead of an error. A
+            # chat UI should surface "try again" well before a user gives up.
+            timeout=25.0,
+            # One retry on top of our own 25s timeout, not the SDK default of
+            # 2 — keeps the worst case bounded instead of compounding delay.
+            max_retries=1,
         )
     return _client
 
@@ -69,14 +76,26 @@ def _call(system_prompt: str, messages: list[dict], max_tokens: int):
             f"The configured model ({settings.nvidia_model}) isn't available. "
             "Check the current catalog at build.nvidia.com and update NVIDIA_MODEL."
         ) from e
-    except openai.APIStatusError as e:
-        logger.error("NVIDIA API error %s: %s", e.status_code, e.message)
-        raise AgentError("The support agent hit an unexpected error.") from e
+    except openai.BadRequestError as e:
+        # Usually conversation history grown past the model's context window.
+        logger.error("NVIDIA bad request (likely context length/invalid input): %s", e)
+        raise AgentError(
+            "That conversation has gotten too long for me to process. Please start a new chat."
+        ) from e
+    except openai.InternalServerError as e:
+        logger.error("NVIDIA server error %s: %s", e.status_code, e.message)
+        raise AgentError("The support agent's model provider is having issues right now. Please try again shortly.") from e
+    except openai.APITimeoutError as e:
+        logger.error("NVIDIA request timed out: %s", e)
+        raise AgentError("The support agent's model is taking too long to respond. Please try again.") from e
     except openai.APIConnectionError as e:
         logger.error("NVIDIA connection error: %s", e)
         raise AgentError("Couldn't reach the support agent's backend. Please try again.") from e
+    except openai.APIStatusError as e:
+        logger.error("NVIDIA API error %s: %s", e.status_code, e.message)
+        raise AgentError(f"The support agent's model provider returned an error ({e.status_code}).") from e
     except Exception as e:  # last-resort boundary guard — never let an LLM call 500 the endpoint
-        logger.error("Unexpected error calling NVIDIA: %s", e)
+        logger.error("Unexpected error calling NVIDIA (%s): %s", type(e).__name__, e)
         raise AgentError("The support agent hit an unexpected error.") from e
 
 

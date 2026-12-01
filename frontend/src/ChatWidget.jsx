@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { isSoundMuted, playErrorSound, playReceiveSound, playSendSound, setSoundMuted } from "./sound.js";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
-const MAX_TILT_DEG = 4;
 
 function getSessionId() {
   let id = localStorage.getItem("support_session_id");
@@ -15,9 +15,44 @@ function getSessionId() {
 function SendIcon() {
   return (
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+      <path d="M3.4 20.4 21 12 3.4 3.6 3 10l12 2-12 2z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function SoundOnIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
       <path
-        d="M3.4 20.4 21 12 3.4 3.6 3 10l12 2-12 2z"
+        d="M4 9v6h4l5 5V4L8 9H4Z"
         fill="currentColor"
+      />
+      <path
+        d="M16.5 8.5a5 5 0 0 1 0 7"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <path
+        d="M19 6a8.5 8.5 0 0 1 0 12"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        opacity="0.7"
+      />
+    </svg>
+  );
+}
+
+function SoundOffIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+      <path d="M4 9v6h4l5 5V4L8 9H4Z" fill="currentColor" />
+      <path
+        d="M16 9l5 6M21 9l-5 6"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
       />
     </svg>
   );
@@ -35,34 +70,25 @@ export default function ChatWidget() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [conversationId, setConversationId] = useState(null);
-  const [tilt, setTilt] = useState({ x: 0, y: 0 });
+  const [muted, setMuted] = useState(isSoundMuted());
   const sessionId = useRef(getSessionId());
   const scrollRef = useRef(null);
-  const widgetRef = useRef(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, loading]);
 
-  function handlePointerMove(e) {
-    const el = widgetRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const px = (e.clientX - rect.left) / rect.width; // 0..1
-    const py = (e.clientY - rect.top) / rect.height; // 0..1
-    const rotateY = (px - 0.5) * MAX_TILT_DEG * 2;
-    const rotateX = (0.5 - py) * MAX_TILT_DEG * 2;
-    setTilt({ x: rotateX, y: rotateY });
-  }
-
-  function resetTilt() {
-    setTilt({ x: 0, y: 0 });
+  function toggleMuted() {
+    const next = !muted;
+    setSoundMuted(next);
+    setMuted(next);
   }
 
   async function sendMessage(overrideText) {
     const text = (overrideText ?? input).trim();
     if (!text || loading) return;
 
+    playSendSound();
     setMessages((prev) => [...prev, { role: "user", content: text, citations: [] }]);
     setInput("");
     setLoading(true);
@@ -93,6 +119,11 @@ export default function ChatWidget() {
           escalated: data.escalated,
         },
       ]);
+      if (data.escalated) {
+        playErrorSound();
+      } else {
+        playReceiveSound();
+      }
     } catch (err) {
       setMessages((prev) => [
         ...prev,
@@ -103,6 +134,7 @@ export default function ChatWidget() {
           escalated: true,
         },
       ]);
+      playErrorSound();
     } finally {
       setLoading(false);
     }
@@ -116,30 +148,31 @@ export default function ChatWidget() {
   }
 
   return (
-    <div
-      className="chat-widget-wrap"
-      onMouseMove={handlePointerMove}
-      onMouseLeave={resetTilt}
-      style={{ "--tiltX": `${tilt.x}deg`, "--tiltY": `${tilt.y}deg` }}
-    >
-      <div className="chat-widget" ref={widgetRef}>
+    <div className="chat-widget-wrap">
+      <div className="chat-widget">
         <div className="chat-header">
-          <span className="chat-avatar chat-avatar-header">
-            <span className="chat-avatar-glow" />
-            ✨
-          </span>
+          <span className="chat-avatar chat-avatar-header">AI</span>
           <div className="chat-header-text">
             <span className="chat-header-title">Support Assistant</span>
             <span className="chat-header-subtitle">
               <span className="chat-dot" /> Online now
             </span>
           </div>
+          <button
+            type="button"
+            className="sound-toggle"
+            onClick={toggleMuted}
+            aria-label={muted ? "Unmute sound effects" : "Mute sound effects"}
+            title={muted ? "Unmute sound effects" : "Mute sound effects"}
+          >
+            {muted ? <SoundOffIcon /> : <SoundOnIcon />}
+          </button>
         </div>
 
         <div className="chat-messages" ref={scrollRef}>
           {messages.map((m, i) => (
             <div key={i} className={`bubble-row ${m.role}`}>
-              {m.role === "assistant" && <span className="chat-avatar chat-avatar-msg">✨</span>}
+              {m.role === "assistant" && <span className="chat-avatar chat-avatar-msg">AI</span>}
               <div className={`bubble ${m.role} ${m.escalated ? "escalated" : ""}`}>
                 <div className="bubble-text">{m.content}</div>
                 {m.citations?.length > 0 && (
@@ -149,7 +182,6 @@ export default function ChatWidget() {
                         key={j}
                         type="button"
                         className="citation-chip"
-                        style={{ "--stagger": j }}
                         title={`Ask more about this source (match score ${c.score})`}
                         disabled={loading}
                         onClick={() =>
@@ -166,12 +198,12 @@ export default function ChatWidget() {
                   <div className="escalated-tag">🧑‍💼 flagged for a human agent</div>
                 )}
               </div>
-              {m.role === "user" && <span className="chat-avatar chat-avatar-msg user">🙂</span>}
+              {m.role === "user" && <span className="chat-avatar chat-avatar-msg user">U</span>}
             </div>
           ))}
           {loading && (
             <div className="bubble-row assistant">
-              <span className="chat-avatar chat-avatar-msg">✨</span>
+              <span className="chat-avatar chat-avatar-msg">AI</span>
               <div className="bubble assistant typing">
                 <span className="typing-dot" />
                 <span className="typing-dot" />

@@ -21,7 +21,12 @@ def _get_client() -> anthropic.Anthropic:
     global _client
     if _client is None:
         settings = get_settings()
-        _client = anthropic.Anthropic(api_key=settings.anthropic_api_key or None)
+        _client = anthropic.Anthropic(
+            api_key=settings.anthropic_api_key or None,
+            # Fail fast rather than let a chat turn hang for minutes.
+            timeout=25.0,
+            max_retries=1,
+        )
     return _client
 
 
@@ -43,14 +48,25 @@ def _call(model: str, system_prompt: str, messages: list[dict], max_tokens: int)
     except anthropic.RateLimitError as e:
         logger.warning("Anthropic rate limited: %s", e)
         raise AgentError("The support agent is temporarily busy. Please try again shortly.") from e
-    except anthropic.APIStatusError as e:
-        logger.error("Anthropic API error %s: %s", e.status_code, e.message)
-        raise AgentError("The support agent hit an unexpected error.") from e
+    except anthropic.BadRequestError as e:
+        logger.error("Anthropic bad request (likely context length/invalid input): %s", e)
+        raise AgentError(
+            "That conversation has gotten too long for me to process. Please start a new chat."
+        ) from e
+    except anthropic.InternalServerError as e:
+        logger.error("Anthropic server error %s: %s", e.status_code, e.message)
+        raise AgentError("The support agent's model provider is having issues right now. Please try again shortly.") from e
+    except anthropic.APITimeoutError as e:
+        logger.error("Anthropic request timed out: %s", e)
+        raise AgentError("The support agent's model is taking too long to respond. Please try again.") from e
     except anthropic.APIConnectionError as e:
         logger.error("Anthropic connection error: %s", e)
         raise AgentError("Couldn't reach the support agent's backend. Please try again.") from e
+    except anthropic.APIStatusError as e:
+        logger.error("Anthropic API error %s: %s", e.status_code, e.message)
+        raise AgentError(f"The support agent's model provider returned an error ({e.status_code}).") from e
     except Exception as e:  # last-resort boundary guard — never let an LLM call 500 the endpoint
-        logger.error("Unexpected error calling Anthropic: %s", e)
+        logger.error("Unexpected error calling Anthropic (%s): %s", type(e).__name__, e)
         raise AgentError("The support agent hit an unexpected error.") from e
 
 
